@@ -1268,9 +1268,20 @@ impl TurnRunner<'_> {
                 .any(|part| matches!(part, ContentPart::Image { .. }))
         });
         match provider {
-            AIProvider::Anthropic { api_key, model } => {
-                self.anthropic(api_key, model, request, had_images, emit)
-                    .await
+            AIProvider::Anthropic {
+                api_key,
+                model,
+                endpoint,
+            } => {
+                self.anthropic(
+                    api_key,
+                    model,
+                    endpoint.as_deref(),
+                    request,
+                    had_images,
+                    emit,
+                )
+                .await
             }
             AIProvider::Ollama { endpoint, model } => {
                 self.ollama(endpoint, model, request, had_images, emit)
@@ -1447,6 +1458,7 @@ impl TurnRunner<'_> {
         &self,
         api_key: &str,
         model: &str,
+        endpoint: Option<&str>,
         request: &TurnRequest,
         had_images: bool,
         emit: &mut (dyn FnMut(TurnEvent) + Send),
@@ -1479,7 +1491,7 @@ impl TurnRunner<'_> {
             attempt += 1;
             let builder = self
                 .client
-                .post("https://api.anthropic.com/v1/messages")
+                .post(crate::ai_router::anthropic_messages_url(endpoint))
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
                 .json(&body);

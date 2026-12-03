@@ -91,6 +91,21 @@ const TOOLS: { id: Tool; label: string; icon: React.ReactNode; key: string }[] =
 ];
 
 const STROKE_WIDTHS = [1, 2, 3, 5, 8, 12];
+const MARKER_WIDTHS = [8, 12, 20, 32, 48];
+const FONT_SIZES = [10, 12, 14, 18, 24, 32];
+
+type StyledTool = Exclude<Tool, 'select' | 'eraser'>;
+type ToolStyle = { color: string; size?: number };
+
+const DEFAULT_TOOL_STYLES: Record<StyledTool, ToolStyle> = {
+  highlight: { color: '#FFCD45' },
+  pen: { color: '#E44234', size: 3 },
+  marker: { color: '#FFCD45', size: 12 },
+  text: { color: '#E44234', size: 14 },
+  rectangle: { color: '#E44234', size: 3 },
+  circle: { color: '#E44234', size: 3 },
+  arrow: { color: '#E44234', size: 3 },
+};
 
 type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
@@ -431,9 +446,7 @@ const PdfZoomControls = memo(function PdfZoomControls({ documentId }: { document
 
 function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfWindowProps, 'bytes'> & { documentId: string }) {
   const [tool, setTool] = useState<Tool>('select');
-  const [color, setColor] = useState('#E44234');
-  const [highlightColor, setHighlightColor] = useState('#FFCD45');
-  const [width, setWidth] = useState(3);
+  const [toolStyles, setToolStyles] = useState(DEFAULT_TOOL_STYLES);
   const [colorOpen, setColorOpen] = useState(false);
   const colorAnchor = useRef<HTMLButtonElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -460,22 +473,40 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
   const dpr = maximized ? baseDpr : Math.min(maxDprForScale, Math.round(baseDpr * Math.max(1, canvasZoom) * 2) / 2);
 
   const selectedUids = useMemo(() => annotationState?.selectedUids ?? [], [annotationState?.selectedUids]);
+  const selectedAnnotation = selectedUids.length === 1
+    ? annotationScope?.getAnnotationById(selectedUids[0])?.object
+    : undefined;
   const layerZoom = maximized ? 1 : canvasZoom;
   const layerScale = docScale * layerZoom;
+
+  useEffect(() => {
+    if (!annotationCapability) return;
+    for (const id of Object.keys(toolStyles) as StyledTool[]) {
+      const { color, size } = toolStyles[id];
+      const defaults = id === 'text'
+        ? { fontColor: color, fontSize: size }
+        : {
+            strokeColor: color,
+            color: id === 'pen' || id === 'marker' || id === 'highlight' ? color : 'transparent',
+            ...(size !== undefined ? { strokeWidth: size } : {}),
+          };
+      annotationCapability.setToolDefaults(TOOL_IDS[id]!, defaults as never);
+    }
+  }, [annotationCapability, toolStyles]);
 
   useEffect(() => {
     annotationScope?.setActiveTool(TOOL_IDS[tool]);
   }, [annotationScope, tool]);
 
   useEffect(() => {
-    if (!annotationCapability) return;
-    for (const id of ['ink', 'square', 'circle', 'lineArrow', 'line']) {
-      annotationCapability.setToolDefaults(id, { strokeColor: color, color: id === 'ink' ? color : 'transparent', strokeWidth: width } as never);
-    }
-    annotationCapability.setToolDefaults('inkHighlighter', { strokeColor: highlightColor, color: highlightColor, strokeWidth: Math.max(8, width * 4) } as never);
-    annotationCapability.setToolDefaults('highlight', { strokeColor: highlightColor, color: highlightColor } as never);
-    annotationCapability.setToolDefaults('freeText', { fontColor: color, fontSize: Math.max(10, Math.round(8 + width * 2)) } as never);
-  }, [annotationCapability, color, highlightColor, width]);
+    if (!active) annotationScope?.deselectAnnotation();
+  }, [active, annotationScope]);
+
+  const chooseTool = useCallback((next: Tool) => {
+    annotationScope?.deselectAnnotation();
+    setColorOpen(false);
+    setTool(next);
+  }, [annotationScope]);
 
   useEffect(() => {
     if (tool !== 'eraser' || !annotationScope || selectedUids.length === 0) return;
@@ -522,9 +553,10 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
   );
 
   const changeColor = (next: string) => {
-    const isHighlightTool = tool === 'highlight' || tool === 'marker';
-    if (isHighlightTool) setHighlightColor(next);
-    else setColor(next);
+    if (tool !== 'select' && tool !== 'eraser') {
+      setToolStyles((current) => ({ ...current, [tool]: { ...current[tool], color: next } }));
+      return;
+    }
     applyToSelection((annotation) => {
       switch (annotation.type) {
         case PdfAnnotationSubtype.HIGHLIGHT:
@@ -542,10 +574,15 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
     });
   };
 
-  const changeWidth = (next: number) => {
-    setWidth(next);
+  const changeSize = (next: number) => {
+    if (tool !== 'select' && tool !== 'eraser') {
+      setToolStyles((current) => ({ ...current, [tool]: { ...current[tool], size: next } }));
+      return;
+    }
     applyToSelection((annotation) =>
-      annotation.type === PdfAnnotationSubtype.INK ||
+      annotation.type === PdfAnnotationSubtype.FREETEXT
+        ? ({ fontSize: next } as Partial<PdfAnnotationObject>)
+        : annotation.type === PdfAnnotationSubtype.INK ||
       annotation.type === PdfAnnotationSubtype.SQUARE ||
       annotation.type === PdfAnnotationSubtype.CIRCLE ||
       annotation.type === PdfAnnotationSubtype.LINE
@@ -574,6 +611,8 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
   }, [selection, documentId]);
 
   const clearSelection = useCallback(() => selection?.clear(documentId), [selection, documentId]);
+  const highlightColor = toolStyles.highlight.color;
+  const underlineColor = toolStyles.pen.color;
 
   const markupSelection = useCallback(
     (subtype: PdfAnnotationSubtype.HIGHLIGHT | PdfAnnotationSubtype.UNDERLINE) => {
@@ -586,15 +625,15 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
           pageIndex: item.pageIndex,
           rect: item.rect,
           segmentRects: item.segmentRects,
-          strokeColor: subtype === PdfAnnotationSubtype.HIGHLIGHT ? highlightColor : color,
-          color: subtype === PdfAnnotationSubtype.HIGHLIGHT ? highlightColor : color,
+          strokeColor: subtype === PdfAnnotationSubtype.HIGHLIGHT ? highlightColor : underlineColor,
+          color: subtype === PdfAnnotationSubtype.HIGHLIGHT ? highlightColor : underlineColor,
           opacity: 1,
           author: 'Annotate Studio',
         } as never);
       }
       clearSelection();
     },
-    [selection, annotationScope, documentId, highlightColor, color, clearSelection],
+    [selection, annotationScope, documentId, highlightColor, underlineColor, clearSelection],
   );
 
   const sendToAi = useCallback(
@@ -672,7 +711,7 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
         return true;
       }
       if (key === 'escape' && tool !== 'select') {
-        setTool('select');
+        chooseTool('select');
         return true;
       }
       if (!mod && !event.altKey) {
@@ -688,13 +727,13 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
         }
         const match = TOOLS.find((entry) => entry.key === key);
         if (match && !event.shiftKey) {
-          setTool(match.id);
+          chooseTool(match.id);
           return true;
         }
       }
       return false;
     });
-  }, [resourceId, undo, redo, zoom, save, selectedText, deleteSelected, tool, scroll, selectedUids.length, annotationScope]);
+  }, [resourceId, undo, redo, zoom, save, selectedText, deleteSelected, tool, scroll, selectedUids.length, annotationScope, chooseTool]);
 
   useEffect(() => {
     const element = viewportRef.current;
@@ -814,13 +853,11 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
     [annotationScope],
   );
 
-  const drawingTool = tool !== 'select' && tool !== 'eraser' && tool !== 'highlight' && tool !== 'text';
-
   const renderPage = useCallback(
     (page: { pageIndex: number; width: number; height: number }) => (
       <ScaledPage key={page.pageIndex} documentId={documentId} pageIndex={page.pageIndex} dpr={dpr}>
         <div
-          className={cn('pdf-layers', drawingTool && 'pdf-layers-locked')}
+          className="pdf-layers"
           style={
             layerZoom === 1
               ? undefined
@@ -845,12 +882,28 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
         </div>
       </ScaledPage>
     ),
-    [documentId, dpr, drawingTool, renderSelectionMenu, renderAnnotationMenu, layerZoom, layerScale],
+    [documentId, dpr, renderSelectionMenu, renderAnnotationMenu, layerZoom, layerScale],
   );
 
   const totalPages = documentState?.document?.pageCount ?? 0;
-  const showColor = tool !== 'select' && tool !== 'eraser';
-  const activeColor = tool === 'highlight' || tool === 'marker' ? highlightColor : color;
+  const editingAnnotation = tool === 'select' ? selectedAnnotation : undefined;
+  const editingText = editingAnnotation?.type === PdfAnnotationSubtype.FREETEXT;
+  const activeStyle = tool !== 'select' && tool !== 'eraser' ? toolStyles[tool] : undefined;
+  const activeColor = activeStyle?.color ?? (editingText
+    ? editingAnnotation.fontColor
+    : editingAnnotation && 'strokeColor' in editingAnnotation
+      ? editingAnnotation.strokeColor ?? ('color' in editingAnnotation ? editingAnnotation.color : undefined)
+      : undefined);
+  const selectedSize = editingText ? editingAnnotation.fontSize
+    : editingAnnotation && (
+      editingAnnotation.type === PdfAnnotationSubtype.INK || editingAnnotation.type === PdfAnnotationSubtype.SQUARE ||
+      editingAnnotation.type === PdfAnnotationSubtype.CIRCLE || editingAnnotation.type === PdfAnnotationSubtype.LINE
+    ) ? editingAnnotation.strokeWidth : undefined;
+  const activeSize = activeStyle?.size ?? selectedSize;
+  const fontSize = tool === 'text' || editingText;
+  const isMarker = tool === 'marker' || (editingAnnotation?.type === PdfAnnotationSubtype.INK && editingAnnotation.intent === 'InkHighlight');
+  const sizes = fontSize ? FONT_SIZES : isMarker ? MARKER_WIDTHS : STROKE_WIDTHS;
+  const sizeLabel = fontSize ? 'Font size' : 'Stroke width';
 
   return (
     <div className="pdf-window">
@@ -861,14 +914,15 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
               key={entry.id}
               type="button"
               className={cn('tool-btn', tool === entry.id && 'tool-btn-active')}
-              onClick={() => setTool(entry.id)}
+              onClick={() => chooseTool(entry.id)}
               title={entry.label}
+              aria-pressed={tool === entry.id}
             >
               {entry.icon}
             </button>
           ))}
         </div>
-        {showColor && (
+        {activeColor !== undefined && (
           <div className="pdf-tool-group">
             <button
               ref={colorAnchor}
@@ -877,6 +931,7 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
               style={{ background: activeColor }}
               onClick={() => setColorOpen((v) => !v)}
               title="Color"
+              aria-label="Color"
             />
             <Popover anchorRef={colorAnchor} open={colorOpen} onClose={() => setColorOpen(false)} width={236}>
               <ColorSwatches
@@ -887,16 +942,17 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
                 }}
               />
             </Popover>
-            {tool !== 'highlight' && (
+            {activeSize !== undefined && (
               <select
                 className="select select-sm"
-                value={width}
-                onChange={(event) => changeWidth(Number(event.target.value))}
-                title="Stroke width"
+                value={activeSize}
+                onChange={(event) => changeSize(Number(event.target.value))}
+                title={sizeLabel}
+                aria-label={sizeLabel}
               >
-                {STROKE_WIDTHS.map((value) => (
+                {(!sizes.includes(activeSize) ? [...sizes, activeSize].sort((first, second) => first - second) : sizes).map((value) => (
                   <option key={value} value={value}>
-                    {value}px
+                    {value}{fontSize ? 'pt' : 'px'}
                   </option>
                 ))}
               </select>
@@ -922,7 +978,15 @@ function PdfWorkspace({ documentId, resourceId, path, title, active }: Omit<PdfW
         </button>
       </div>
       <PdfProgressBar documentId={documentId} fallbackTotal={totalPages} />
-      <div ref={viewportRef} className={cn('pdf-viewport', `pdf-tool-${tool}`)}>
+      <div
+        ref={viewportRef}
+        className={cn('pdf-viewport', `pdf-tool-${tool}`)}
+        onPointerDown={(event) => {
+          if (event.button === 0 && event.target instanceof Element && !event.target.closest('.pdf-page')) {
+            annotationScope?.deselectAnnotation();
+          }
+        }}
+      >
         <Viewport documentId={documentId} className="pdf-viewport-inner">
           <Scroller documentId={documentId} renderPage={renderPage} />
         </Viewport>

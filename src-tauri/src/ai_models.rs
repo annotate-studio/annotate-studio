@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
-use crate::ai_router::error_message;
+use crate::ai_router::{compatible_base_url, error_message};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -486,7 +486,10 @@ pub async fn list_models(
         "openai" => parse_openai_style(
             provider,
             &get_json(
-                bearer(client.get("https://api.openai.com/v1/models")),
+                bearer(client.get(format!(
+                    "{}/models",
+                    compatible_base_url(provider, endpoint)?
+                ))),
                 "OpenAI",
             )
             .await?,
@@ -495,7 +498,10 @@ pub async fn list_models(
             let key = key.ok_or("An API key is required for Anthropic")?;
             let body = get_json(
                 client
-                    .get("https://api.anthropic.com/v1/models?limit=100")
+                    .get(format!(
+                        "{}/models?limit=100",
+                        compatible_base_url(provider, endpoint)?
+                    ))
                     .header("x-api-key", key)
                     .header("anthropic-version", "2023-06-01"),
                 "Anthropic",

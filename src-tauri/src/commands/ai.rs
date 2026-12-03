@@ -338,6 +338,29 @@ pub async fn list_provider_models(
 ) -> Result<Vec<ModelInfo>, String> {
     let mut key = api_key.filter(|k| !k.trim().is_empty());
     let mut endpoint = endpoint.filter(|e| !e.trim().is_empty());
+    if matches!(provider_type.as_str(), "openai" | "anthropic") {
+        let base = crate::ai_router::compatible_base_url(&provider_type, endpoint.as_deref())?;
+        if key.is_none() {
+            let router = router_snapshot(&state)?;
+            key = router
+                .providers()
+                .iter()
+                .find(|provider| {
+                    provider.type_name() == provider_type
+                        && crate::ai_router::compatible_base_url(
+                            &provider_type,
+                            provider.endpoint(),
+                        )
+                        .is_ok_and(|saved| saved == base)
+                })
+                .and_then(AIProvider::api_key)
+                .map(str::to_string);
+        }
+        if key.is_none() {
+            return Err("Enter an API key for this endpoint".into());
+        }
+        return list_models(&provider_type, key.as_deref(), Some(&base)).await;
+    }
     if key.is_none() || endpoint.is_none() {
         let router = router_snapshot(&state)?;
         let stored = router.providers().iter().find(|p| {

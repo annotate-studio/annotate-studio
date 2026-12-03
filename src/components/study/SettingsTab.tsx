@@ -179,6 +179,11 @@ function CapabilityEditor({ provider, onChange }: { provider: ProviderInfo; onCh
   );
 }
 
+const compatibleEndpoints: Partial<Record<string, string>> = {
+  openai: 'https://api.openai.com/v1',
+  anthropic: 'https://api.anthropic.com/v1',
+};
+
 function ProvidersPane() {
   const providers = useProviders((state) => state.providers);
   const setProviders = useProviders((state) => state.set);
@@ -196,6 +201,7 @@ function ProvidersPane() {
   const [filter, setFilter] = useState('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
+  const [connectionEdit, setConnectionEdit] = useState<{ id: string; endpoint: string; key: string } | null>(null);
 
   useEffect(() => {
     void refresh();
@@ -203,7 +209,7 @@ function ProvidersPane() {
   }, [refresh]);
 
   const needsKey = type !== 'ollama';
-  const hasEndpoint = type === 'ollama' || type === 'openrouter';
+  const hasEndpoint = type === 'ollama' || type === 'openrouter' || Boolean(compatibleEndpoints[type]);
   const existing = providers.find((p) => p.type === type);
 
   const test = async (id: string) => {
@@ -237,6 +243,20 @@ function ProvidersPane() {
   };
 
   const keyFor = () => apiKey.trim() || undefined;
+
+  const saveConnection = async (provider: ProviderInfo) => {
+    if (!connectionEdit?.key.trim()) return;
+    setSaving(true);
+    try {
+      setProviders(await addAIProvider(provider.type, connectionEdit.key.trim(), connectionEdit.endpoint.trim() || undefined, provider.model, false));
+      setConnectionEdit(null);
+      toast.success('Provider connection saved');
+    } catch (error) {
+      toast.error('Could not save the provider connection', error);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const save = async (andTest: boolean) => {
     if (needsKey && !apiKey.trim()) {
@@ -333,7 +353,28 @@ function ProvidersPane() {
                     {provider.endpoint ? ` · ${provider.endpoint}` : ''}
                   </span>
                   {editing === provider.id ? <CapabilityEditor provider={provider} onChange={setProviders} /> : <CapabilityBadges capabilities={provider.capabilities ?? {}} />}
+                  {connectionEdit?.id === provider.id && (
+                    <form className="form-grid" onSubmit={(event) => { event.preventDefault(); void saveConnection(provider); }}>
+                      <label className="field">
+                        <span className="field-label">API endpoint (optional)</span>
+                        <input className="input mono" value={connectionEdit.endpoint} placeholder={compatibleEndpoints[provider.type]} onChange={(event) => setConnectionEdit({ ...connectionEdit, endpoint: event.target.value })} />
+                      </label>
+                      <label className="field">
+                        <span className="field-label">API key for this endpoint</span>
+                        <input className="input mono" type="password" autoComplete="off" required value={connectionEdit.key} onChange={(event) => setConnectionEdit({ ...connectionEdit, key: event.target.value })} />
+                      </label>
+                      <div className="button-row">
+                        <button type="submit" className="btn btn-primary btn-sm" disabled={saving || !connectionEdit.key.trim()}>Save connection</button>
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={saving} onClick={() => setConnectionEdit(null)}>Cancel</button>
+                      </div>
+                    </form>
+                  )}
                 </div>
+                {compatibleEndpoints[provider.type] && (
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={saving} onClick={() => setConnectionEdit({ id: provider.id, endpoint: provider.endpoint ?? '', key: '' })}>
+                    Edit endpoint
+                  </button>
+                )}
                 <button type="button" className={cn('icon-btn', editing === provider.id && 'tool-btn-active')} onClick={() => setEditing(editing === provider.id ? null : provider.id)} title="Edit model capabilities">
                   <ListFilter size={15} />
                 </button>
@@ -359,6 +400,7 @@ function ProvidersPane() {
               className={cn('chip', type === id && 'chip-active')}
               onClick={() => {
                 setType(id);
+                setApiKey('');
                 setEndpoint('');
                 setModel('');
                 setCatalog(null);
@@ -372,18 +414,22 @@ function ProvidersPane() {
         <div className="form-grid form-grid-2">
           {needsKey && (
             <label className="field field-wide">
-              <span className="field-label">API key{existing ? ' (leave empty to reuse the saved key for fetching models)' : ''}</span>
+              <span className="field-label">API key{existing ? (compatibleEndpoints[type] ? ' (a saved key for this endpoint can be used to fetch models)' : ' (leave empty to reuse the saved key for fetching models)') : ''}</span>
               <input className="input mono" type="password" value={apiKey} autoComplete="off" onChange={(event) => setApiKey(event.target.value)} placeholder={`${PROVIDER_LABELS[type] ?? type} API key`} />
             </label>
           )}
           {hasEndpoint && (
             <label className="field field-wide">
-              <span className="field-label">Endpoint</span>
+              <span className="field-label">API endpoint (optional)</span>
               <input
                 className="input mono"
                 value={endpoint}
-                onChange={(event) => setEndpoint(event.target.value)}
-                placeholder={type === 'ollama' ? 'http://localhost:11434' : 'https://openrouter.ai/api/v1'}
+                onChange={(event) => {
+                  setEndpoint(event.target.value);
+                  setCatalog(null);
+                  setPicked(new Set());
+                }}
+                placeholder={compatibleEndpoints[type] ?? (type === 'ollama' ? 'http://localhost:11434' : 'https://openrouter.ai/api/v1')}
               />
             </label>
           )}

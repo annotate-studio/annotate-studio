@@ -9,10 +9,14 @@ pub enum AIProvider {
     OpenAI {
         api_key: String,
         model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
     },
     Anthropic {
         api_key: String,
         model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
     },
     Ollama {
         endpoint: String,
@@ -97,6 +101,43 @@ impl Default for ChatOptions {
     }
 }
 
+pub(crate) fn compatible_base_url(
+    provider: &str,
+    endpoint: Option<&str>,
+) -> Result<String, String> {
+    let (default, suffix) = if provider == "openai" {
+        ("https://api.openai.com/v1", "/chat/completions")
+    } else {
+        ("https://api.anthropic.com/v1", "/messages")
+    };
+    let base = endpoint
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(default);
+    let mut url = reqwest::Url::parse(base).map_err(|_| "Enter a valid API endpoint URL")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(
+            "Use an HTTP or HTTPS API endpoint without credentials, a query, or a fragment".into(),
+        );
+    }
+    let path = url.path().trim_end_matches('/');
+    let path = path.strip_suffix(suffix).unwrap_or(path);
+    let path = if path.is_empty() { "/v1" } else { path }.to_string();
+    url.set_path(&path);
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+pub(crate) fn anthropic_messages_url(endpoint: Option<&str>) -> String {
+    let base = endpoint.unwrap_or("https://api.anthropic.com/v1");
+    format!("{base}/messages")
+}
+
 fn required_key(api_key: Option<String>, label: &str) -> Result<String, String> {
     api_key
         .map(|key| key.trim().to_string())
@@ -123,10 +164,18 @@ impl AIProvider {
             .filter(|e| !e.is_empty());
         Ok(match provider_type {
             "openai" => AIProvider::OpenAI {
+                endpoint: endpoint
+                    .as_deref()
+                    .map(|value| compatible_base_url("openai", Some(value)))
+                    .transpose()?,
                 api_key: required_key(api_key, "OpenAI")?,
                 model: model_or(model, "gpt-4o-mini"),
             },
             "anthropic" => AIProvider::Anthropic {
+                endpoint: endpoint
+                    .as_deref()
+                    .map(|value| compatible_base_url("anthropic", Some(value)))
+                    .transpose()?,
                 api_key: required_key(api_key, "Anthropic")?,
                 model: model_or(model, "claude-sonnet-5-5"),
             },
@@ -215,6 +264,9 @@ impl AIProvider {
 
     pub fn endpoint(&self) -> Option<&str> {
         match self {
+            AIProvider::OpenAI { endpoint, .. } | AIProvider::Anthropic { endpoint, .. } => {
+                endpoint.as_deref()
+            }
             AIProvider::Ollama { endpoint, .. } | AIProvider::OpenRouter { endpoint, .. } => {
                 Some(endpoint)
             }
@@ -241,7 +293,10 @@ impl AIProvider {
 
     pub(crate) fn openai_compatible_url(&self) -> Option<String> {
         let fixed = match self {
-            AIProvider::OpenAI { .. } => "https://api.openai.com/v1/chat/completions",
+            AIProvider::OpenAI { endpoint, .. } => {
+                let base = endpoint.as_deref().unwrap_or("https://api.openai.com/v1");
+                return Some(format!("{base}/chat/completions"));
+            }
             AIProvider::DeepSeek { .. } => "https://api.deepseek.com/chat/completions",
             AIProvider::Groq { .. } => "https://api.groq.com/openai/v1/chat/completions",
             AIProvider::GoogleGemini { .. } => {
@@ -461,8 +516,12 @@ impl AIRouter {
             "No AI provider is configured. Add one in Settings → Providers.".to_string()
         })?;
         let mut response = match provider {
-            AIProvider::Anthropic { api_key, model } => {
-                self.call_anthropic(api_key, model, messages, options)
+            AIProvider::Anthropic {
+                api_key,
+                model,
+                endpoint,
+            } => {
+                self.call_anthropic(api_key, model, endpoint.as_deref(), messages, options)
                     .await?
             }
             AIProvider::Ollama { endpoint, model } => {
@@ -577,6 +636,7 @@ impl AIRouter {
         &self,
         api_key: &str,
         model: &str,
+        endpoint: Option<&str>,
         messages: &[ChatMessage],
         options: ChatOptions,
     ) -> Result<AIResponse, String> {
@@ -597,7 +657,7 @@ impl AIRouter {
         }
         let resp = self
             .client
-            .post("https://api.anthropic.com/v1/messages")
+            .post(anthropic_messages_url(endpoint))
             .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
             .json(&body)
@@ -768,6 +828,32 @@ mod tests {
         assert_eq!(router.find(Some("missing")).unwrap().type_name(), "openai");
         router.remove("openai", None);
         assert_eq!(router.providers().len(), 1);
+    }
+
+    #[test]
+    fn compatible_endpoints_preserve_gateway_prefixes() {
+        let openai = AIProvider::from_config(
+            "openai",
+            Some("key".into()),
+            Some("http://localhost:4000/gateway/v1/chat/completions/".into()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(openai.endpoint(), Some("http://localhost:4000/gateway/v1"));
+        assert_eq!(
+            openai.openai_compatible_url().as_deref(),
+            Some("http://localhost:4000/gateway/v1/chat/completions")
+        );
+        let base =
+            compatible_base_url("anthropic", Some("https://gateway.example/v1/messages")).unwrap();
+        assert_eq!(
+            anthropic_messages_url(Some(&base)),
+            "https://gateway.example/v1/messages"
+        );
+        assert!(
+            compatible_base_url("anthropic", Some("https://gateway.example/v1?key=secret"))
+                .is_err()
+        );
     }
 
     #[test]
